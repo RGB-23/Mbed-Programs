@@ -34,6 +34,16 @@ not finish in the lab time
 // identification number as defined in the data sheet
 #define ID (uint8_t)(0x92)
 
+// number to determine how far up the duty cycle array the
+// producer should go for determining brightnes
+#define DUTY_CYCLE_NUM 101
+
+// queue with 10 spaces
+Queue<int, 30> queue1; // for averaging values
+
+// memory pool with 10 spaces for averaging values
+MemoryPool<int, 30> mempool1;
+
 
 // address for reading in RGBC
 #define low_clear (uint8_t)(0x94)
@@ -44,6 +54,11 @@ not finish in the lab time
 #define high_green (uint8_t)(0x99)
 #define low_blue (uint8_t)(0x9A)
 #define high_blue (uint8_t)(0x9B)
+
+// event flag for ensuring colorimetry runs 
+EventFlags colorimetry_flags;
+
+#define COLORIMETRY_DONE 0x01
 
 USBSerial serial;
 
@@ -99,20 +114,29 @@ void colorimetry() {
 
         cmd_colorimetry[0] = ID;
 
+        serial.printf("Before handshake read\r\n");
+
+
         if (i2c.write(addr8_write, cmd_colorimetry, 1) == 0) {
 
             check = 2;
-            serial.printf("Value of check: %d\r\n", check);
+            //serial.printf("Value of check: %d\r\n", check);
         }
-
+        
         if (i2c.read(addr8_read, cmd_colorimetry, 1) == 0) {
 
             check = 3;
-            serial.printf("Value of check: %d\r\n", check);
+            //serial.printf("Value of check: %d\r\n", check);
 
             serial.printf("ID number: %d\r\n", cmd_colorimetry[0]);
 
         }
+
+        colorimetry_flags.set(COLORIMETRY_DONE);
+
+        serial.printf("After handshake read\r\n");        
+
+
 
         ThisThread::sleep_for(100s);
     
@@ -127,7 +151,15 @@ void colorimetry() {
 // reading all the value but I have ben scouring for information
 // on reading color data from the sensor on the data sheet and nothing
 // point me in the right direction. I know pages 12 and 13 like the back of my hand
-void getvalues() {
+void getValues() {
+
+    // wait until colorimetry is done
+    // false bcuz all threads needs to be ready
+    colorimetry_flags.wait_any(COLORIMETRY_DONE, osWaitForever, false);
+
+    // used for the memorypool/queue to ensure only
+    // 10 slots get filled up
+    int measurement_count = 0;
 
     while (true) {
 
@@ -137,6 +169,11 @@ void getvalues() {
 
         char cmd_low[1];
         char cmd_high[1];
+
+        int clear_value = 0;
+        int red_value = 0;
+        int green_value = 0;
+        int blue_value = 0;
 
         //read in the colors
         cmd_low[0] = low_clear;
@@ -174,7 +211,7 @@ void getvalues() {
             check = 4;
             //serial.printf("Value of check: %d\r\n", check);
 
-            serial.printf("Value of clear: %d\r\n", cmd_high[0] << 8 | cmd_low[0]);
+            clear_value = (cmd_high[0] << 8) | (cmd_low[0]);
 
         }
 
@@ -214,7 +251,9 @@ void getvalues() {
             check = 4;
             //serial.printf("Value of check: %d\r\n", check);
 
-            serial.printf("Value of red: %d\r\n", cmd_high[0] << 8 | cmd_low[0]);
+            red_value = (cmd_high[0] << 8) | (cmd_low[0]);
+            serial.printf("red value: %d\r\n", red_value);
+
 
         }
 
@@ -254,7 +293,8 @@ void getvalues() {
             check = 4;
             //serial.printf("Value of check: %d\r\n", check);
 
-            serial.printf("Value of green: %d\r\n", cmd_high[0] << 8 | cmd_low[0]);
+            green_value = (cmd_high[0] << 8) | (cmd_low[0]);
+            serial.printf("green value: %d\r\n", green_value);
 
         }
 
@@ -294,10 +334,41 @@ void getvalues() {
             check = 4;
             //serial.printf("Value of check: %d\r\n", check);
 
-            serial.printf("Value of blue: %d\r\n", cmd_high[0] << 8 | cmd_low[0]);
+            blue_value = (cmd_high[0] << 8) | (cmd_low[0]);
+            serial.printf("blue value: %d\r\n", blue_value);
 
         }
 
+        // pointers so we can get blocks on the memorypool to put the values
+        int *red_ptr = mempool1.try_alloc();
+        int *green_ptr = mempool1.try_alloc();
+        int *blue_ptr = mempool1.try_alloc();
+
+        // make sure that the pointers actually point to spots on the memorypool
+        if((red_ptr != nullptr) && (green_ptr != nullptr) && (blue_ptr != nullptr)) {
+
+            // put the values onto the memorypool
+            *red_ptr = red_value;
+            *green_ptr = green_value;
+            *blue_ptr = blue_value;
+
+            // put each of the pointers on the queue
+            queue1.try_put(red_ptr);
+            queue1.try_put(green_ptr);
+            queue1.try_put(blue_ptr);
+
+            measurement_count = measurement_count + 1;
+
+        }
+
+        // when the values point to nullptr/when the memorypool is filled up
+        else {
+
+            mempool1.free(red_ptr);
+            mempool1.free(green_ptr);
+            mempool1.free(blue_ptr);
+
+        }
 
         // thread must run every 100ms or faster
         ThisThread::sleep_for(100ms);
@@ -307,20 +378,65 @@ void getvalues() {
 
 }
 
-void separateThread() {
 
-    // I would use PWM to glow the LED that is closest to the
-    // would use if statements to determine whatever value is read
-    // from the sensor to make it into a glowing LEDs
+void averageValues() {
 
+    // wait until colorimetry is done
+    // false bcuz all threads needs to be ready
+    colorimetry_flags.wait_any(COLORIMETRY_DONE, osWaitForever, false);
 
+    // used for calculating the average RGB values
+    int red_add = 0;
+    int green_add = 0;
+    int blue_add = 0;
 
+    // used to determine when 10 values have been read
+    int count = 0;
 
+    int *red_ptr;
+    int *green_ptr;
+    int *blue_ptr;
+
+    while (count < 10) {
+
+        if((queue1.try_get_for(100ms, &red_ptr)) && (queue1.try_get_for(100ms, &green_ptr)) && (queue1.try_get_for(100ms, &blue_ptr))) {
+
+            // add all the RGB values
+            red_add = red_add + (*red_ptr);
+            green_add = green_add + (*green_ptr);
+            blue_add = blue_add + (*blue_ptr);
+
+            // free the memory
+            mempool1.free(red_ptr);
+            mempool1.free(green_ptr);
+            mempool1.free(blue_ptr);
+
+            count = count + 1;
+
+        }
+
+        int red_average = red_add / 10;
+        int green_average = green_add / 10;
+        int blue_average = blue_add / 10;
+
+        serial.printf("Red average: %d\r\n", red_average);
+        serial.printf("Green average: %d\r\n", green_average);
+        serial.printf("Blue average: %d\r\n", blue_average);
+    }
 }
 
 
 // main() runs in its own thread in the OS
 int main() {
+    // set all the bits so they are turned off
+    setbit(SET, GREEN);
+    setbit(SET, BLUE);
+    setbit(SET, RED);
+
+    // set the direction of all the colors
+    setbit(DIRSET, GREEN);
+    setbit(DIRSET, BLUE);
+    setbit(DIRSET, RED);
 
     // set pull up for PIN0
     setbit(DIRSET_PORT1, PIN0);
@@ -338,103 +454,22 @@ int main() {
     enable[0] = ENABLE; // enable register
     enable[1] = PEN; // power enable
 
-    // now the colorimetry can start bcuz the reading is powered on
+    // now the getValues can start bcuz the reading is powered on
     i2c.write(addr8_write, enable, 2);
 
     ThisThread::sleep_for(1s);
 
-    measurements.start(getvalues);
+    measurements.start(getValues);
+
+
+    // wait 3 seconds so all 30 RGB values can be put on the queue
+    // before we calculaye the average value
+    ThisThread::sleep_for(3s);
+
+    average.start(averageValues);
     
     while (true) {
         ThisThread::sleep_for(100s);
     }
 
 }
-
-    //from data sheet: "The read sequence must read byte pairs (low followed by high)"
-    // read low first
-    // cmd[0] = low_red;
-    
-    // // read high second
-    // cmd[1] = high_red;
-
-    
-    // if (i2c.write(addr8_write, cmd, 2) == 0) {
-
-    // check = 1;
-    // serial.printf("Value of check: %d\r\n", check);
-
-    // }
-
-    // if (i2c.read(addr8_read, cmd, 2) == 0) {
-
-    // check = 2;
-    // serial.printf("Value of check: %d\r\n", check);
-
-    // serial.printf("Value of cmd[0]: %d\r\n", cmd[0]);
-    // serial.printf("Value of cmd[1]: %d\r\n", cmd[1]);
-
-    // }
-
-    // ENABLE ALS (im assuming that this enables power on when I write to it)
-    // cmd[0] = 0x80;
-
-    // if (i2c.write(addr8_write, cmd, 1) == 0) {
-
-    //     check = 1;
-    //     serial.printf("Value of check: %d\r\n", check);
-    // }
-
-
-    // trying to read in the red light but I think I need to enable sometime
-    // not sure if ALS and color sensing are the same/require the same enabling: answer is yes
-
-
-//     while (true) {
-//         ThisThread::sleep_for(100ms);
-//     }
-
-
-// }
-
-// for PART 2
-/*
-I would make a thread that runs every 100ms and continuously
-collect data from the registers that pick up the RGBC values
-I would implement reading commands (which I have tried to do
-and they just don't work) to be able to pick up what the values
-are that are being read into the registers. I even tried putting a write
-command before hand to see if that changed anything but no avail.
-No combination that I tried has worked. I even tried only reading 2 registers at
-a time but nothing changed: my output was still always 0 for cmd[0] through cmd[
-
-*/
-
-// for PART 3
-/*
-I would put all the values that are read into cmd[] into an array and then
-calculate the average between all of them. Whatever RGB value is closest to
-red green or blue i would use pwm to dimly light that LED
-
-*/
-
-
-// for PART 4
-/*
-I would hold up the sensor to each of the color swatches and read the values
-associates with those colors. Then based on the values of the readings for these
-colors I would print out the color name. For each of the colors I would give them
-a range of values to be in (like there is a certain range of bits that correspond
-to the color red, the color blue, etc). Depending on what the value of the bits is,
-I would then print out that estimated color name. It would be a series of if statements
-for the range (ie  if(bits > 10 and bits < 50) {printf("RED")}  )
-
-*/
-
-// for PART 5
-/*
-I would hold up the sensor to the swatch for each of the colors. Using the values in the
-registers that are obtained from the sensors I would print out what he register values are
-I would then explain the significance of these values and their correspondence with
-the RGB colors
-*/
