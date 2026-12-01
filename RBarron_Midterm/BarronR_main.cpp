@@ -187,7 +187,7 @@ void getValues() {
         int colors[4] = {0, 0, 0, 0}; 
         int colors_read = 0;
 
-        /*for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 4; i++) {
 
             char cmd;
             char low = 0;
@@ -218,30 +218,6 @@ void getValues() {
 
             // go to next color
             colors_read++;
-        }*/
-
-        // in getValues, replace the burst read block
-        char reg = 0x94;
-        char buf[8] = {0};
-
-        int wrc = i2c.write(addr8_write, &reg, 1);
-        int rrc = -1;
-
-        if (wrc == 0) {
-            rrc = i2c.read(addr8_read, buf, 8);
-        }
-
-        if (wrc == 0 && rrc == 0) {
-            colors[0] = ((uint8_t)buf[1] << 8) | (uint8_t)buf[0];
-            colors[1] = ((uint8_t)buf[3] << 8) | (uint8_t)buf[2];
-            colors[2] = ((uint8_t)buf[5] << 8) | (uint8_t)buf[4];
-            colors[3] = ((uint8_t)buf[7] << 8) | (uint8_t)buf[6];
-            colors_read = 4;
-        }
-        else {
-            serial.printf("burst write rc=%d read rc=%d\r\n", wrc, rrc);
-            i2c.stop();                      // release the bus after a failure
-            ThisThread::sleep_for(10ms);
         }
 
         if(colors_read == 4) {
