@@ -171,7 +171,6 @@ void getValues() {
 
     serial.printf("In thread\r\n");
 
-
     // used for the memorypool/queue to ensure only
     // 10 slots get filled up
     int measurement_count = 0;
@@ -370,7 +369,9 @@ void averageValues() {
 // main() runs in its own thread in the OS
 int main() {
 
-    i2c.frequency(100000);
+    DigitalOut sensor_power(P0_22, 1);   // pin name may differ in your Mbed target
+    ThisThread::sleep_for(50ms);
+
     // set all the bits so they are turned off
     setbit(SET, GREEN);
     setbit(SET, BLUE);
@@ -385,11 +386,9 @@ int main() {
     setbit(DIRSET_PORT1, PIN0);
     setbit(SET_PORT1, PIN0);
 
-    ThisThread::sleep_for(1s);
+    i2c.frequency(100000);
 
     handshake.start(colorimetry);
-
-    ThisThread::sleep_for(1s);
     
     char atime[2] = {0x81, 0xDB};   // ~100 ms integration
     int arc = i2c.write(addr8_write, atime, 2);
@@ -406,8 +405,6 @@ int main() {
     int erc = i2c.write(addr8_write, enable, 2);
     serial.printf("enable rc=%d\r\n", erc);
 
-
-    ThisThread::sleep_for(1s);
 
     sensor_average_mode.set(MEASURING);
 
