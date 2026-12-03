@@ -74,8 +74,8 @@ EventFlags sensor_average_mode;
 
 
 #define COLORIMETRY_DONE 0x01
-#define MEASURING 0x01
-#define AVERAGING 0X01
+#define MEASURING 0x02
+#define AVERAGING 0X03
 
 USBSerial serial;
 
@@ -346,7 +346,10 @@ void averageValues() {
 int main() {
 
     DigitalOut sensor_power(P0_22, 1);   // pin name may differ in your Mbed target
-    ThisThread::sleep_for(50ms);
+    DigitalOut i2c_pullup(P1_0, 0); // turn on pull up pins
+    ThisThread::sleep_for(100ms); // give sensor time to power up
+    i2c_pullup = 1; // turn the pull ups on
+    ThisThread::sleep_for(100ms); // let it boot up
 
     // set all the bits so they are turned off
     setbit(SET, GREEN);
@@ -358,11 +361,7 @@ int main() {
     setbit(DIRSET, BLUE);
     setbit(DIRSET, RED);
 
-    // set pull up for PIN0
-    setbit(DIRSET_PORT1, PIN0);
-    setbit(SET_PORT1, PIN0);
-
-    i2c.frequency(100000);
+    //i2c.frequency(100000);
 
     handshake.start(colorimetry);
     
