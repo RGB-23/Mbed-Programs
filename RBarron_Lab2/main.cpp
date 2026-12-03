@@ -275,7 +275,7 @@ int main() {
 
 // PART 2B: chocolate
 
-/* // this comment out connects to line 331
+ // this comment out connects to line 331
 
 
 // create led that is connected to the blue pin
@@ -333,7 +333,7 @@ int main() {
 
 }
 
-*/ //this comment out connects to line 273
+ //this comment out connects to line 273
 
 
 //////////////////////////////////////////////////////////////////

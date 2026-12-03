@@ -13,23 +13,8 @@ not finish in the lab time
 #include "RBarron_binaryutils.hpp"
 #include "math.h"
 
-#define SET (uint32_t *)(0x50000508)
-#define CLEAR (uint32_t *)(0x5000050C)
-#define DIRSET (uint32_t *)(0x50000518)
-#define GREEN (uint8_t)16
-#define BLUE (uint8_t)6
-#define RED (uint8_t)24
-
-// define SET and DIRSET for Port 1
-#define PORT1 (uint32_t *)(0x50000300)
-#define SET_PORT1 (uint32_t *)(0x50000808)
-#define DIRSET_PORT1 (uint32_t *)(0x50000818)
-
-// PIN0 as related to port 1 (pin 0 uses the offset of port 1)
-#define PIN0 (uint8_t)0
-
-// zero is used for commands within for reading/writing
-#define ZERO (uint8_t)(0x00)
+// must put function up here to let compiler know it exisist
+void estimateColor(float red, float green, float blue);
 
 // identification number as defined in the data sheet
 #define ID (uint8_t)(0x92)
@@ -40,6 +25,14 @@ not finish in the lab time
 
 struct RedGreenBlue {
 
+    int red;
+    int green;
+    int blue;
+};
+
+struct Swatch {
+
+    const char *name;
     int red;
     int green;
     int blue;
@@ -74,10 +67,17 @@ EventFlags sensor_average_mode;
 
 
 #define COLORIMETRY_DONE 0x01
-#define MEASURING 0x02
-#define AVERAGING 0X03
+#define MEASURING 0x01
+#define AVERAGING 0X02
 
 USBSerial serial;
+
+PwmOut red_led(P0_24);
+PwmOut green_led(P0_16);
+PwmOut blue_led(P0_6);
+
+#define LED_OFF 1.0f
+#define LED_ON 0.8f // 20% brightness
 
 // 7 bit address for the proximity sensor
 const int addr7 = 0x39;
@@ -331,14 +331,108 @@ void averageValues() {
             serial.printf("Green average: %d.%02d\r\n", green_whole, green_frac);
             serial.printf("Blue average: %d.%02d\r\n", blue_whole, blue_frac);
 
+            // only do pwm for the color with the highest average
+            // if red is the highest
+            if (red_average >= green_average && red_average >= blue_average) {
+                red_led.write(LED_ON);
+            }
+
+            // if green is the highest
+            else if (green_average >= red_average && green_average >= blue_average) {
+                green_led.write(LED_ON);
+            }
+
+            // if blue is the highest
+            else {
+                blue_led.write(LED_ON);
+            }
+
+            // print out the estimated color based off of the averages
+            estimateColor(red_average, green_average, blue_average);
+
         }
 
         sensor_average_mode.clear(AVERAGING);
+        ThisThread::sleep_for(3s); // leave the average up for 3s before collecting data again
+        
+        // turn all the LEDs off
+        red_led.write(LED_OFF);
+        green_led.write(LED_OFF);
+        blue_led.write(LED_OFF);
+        
         sensor_average_mode.set(MEASURING);
 
     }
 
+}
 
+
+void estimateColor(float red, float green, float blue) {
+
+    // struct Swatch array of calibrated swatches from the swatches
+    // given to me (I just held up the sensor to my computer)
+    Swatch swatches[6] = {
+        {"Red", 106, 12, 18},
+        {"Green", 17, 60, 21},
+        {"Blue", 1, 13, 41},
+        {"Orange", 83, 23, 19},
+        {"Yellow", 147, 112, 55},
+        {"Pink", 110, 26, 63}
+    };
+
+    // add all the colors
+    float sum = red + green + blue;
+
+    // each color's percentage of 1000 to make them all even
+    // and to estimate the color
+    int r = (int)(red * 1000 / sum);
+    int g = (int)(green * 1000 / sum);
+    int b = (int)(blue * 1000 / sum);
+
+    // closest color based off of the readings
+    int best = 0;
+ 
+    // make the distance really large so any of the color
+    // distances will beat this one
+    int best_distance = 99999999999999;
+
+    // go through each of the swatches I already calibrated and then
+    // test each of the currently calibrated averaged values
+    for (int i = 0; i < 6; i++) {
+
+        // add the swatch's calibrated values from the swatch struct
+        int swatch_sum = swatches[i].red + swatches[i].green + swatches[i].blue;
+        
+        // calculate how close the currently calibrated values are
+        // from the values in the swatch struct
+        // get the already calibrated swatches on the to be near the
+        // same values as the currently measured RGB values to ensure
+        // the distance is similar to get a good estimate
+        int distance_red = r - (swatches[i].red * 1000 / swatch_sum);
+        int distance_green = g - (swatches[i].green * 1000 / swatch_sum);
+        int distance_blue = b - (swatches[i].blue * 1000 / swatch_sum);
+
+        // ensure that all the distances are positive so we can add them up
+        // and nothing will cancel each other out
+        if (distance_red < 0) distance_red = distance_red * -1;
+        if (distance_green < 0) distance_green = distance_green * -1;
+        if (distance_blue < 0) distance_blue = distance_blue * -1;
+
+        // add up the distance from each of the swatches to see
+        // which of the current colors being measured has the
+        // smallest distance from the swatch struct
+        // this will let us know roughly what color is currently being meausred
+        int distance = distance_red + distance_green + distance_blue;
+
+        // the shortest distance is the best estimate
+        if (distance < best_distance) {
+            best_distance = distance;
+            best = i;
+        }
+    }
+
+    // print out the name with the best distance ratio
+    serial.printf("Estimated color: %s\r\n", swatches[best].name);
 }
 
 
@@ -351,23 +445,18 @@ int main() {
     i2c_pullup = 1; // turn the pull ups on
     ThisThread::sleep_for(100ms); // let it boot up
 
-    // set all the bits so they are turned off
-    setbit(SET, GREEN);
-    setbit(SET, BLUE);
-    setbit(SET, RED);
+    red_led.period_us(500);
+    green_led.period_us(500);
+    blue_led.period_us(500);
 
-    // set the direction of all the colors
-    setbit(DIRSET, GREEN);
-    setbit(DIRSET, BLUE);
-    setbit(DIRSET, RED);
-
-    //i2c.frequency(100000);
+    red_led.write(LED_OFF);
+    green_led.write(LED_OFF);
+    blue_led.write(LED_OFF);
 
     handshake.start(colorimetry);
     
     char atime[2] = {0x81, 0xDB};   // ~100 ms integration
-    int arc = i2c.write(addr8_write, atime, 2);
-    serial.printf("atime rc=%d\r\n", arc);
+    i2c.write(addr8_write, atime, 2);
 
     // enable the sensor to start reading RGB values
     char enable[2];
@@ -376,10 +465,7 @@ int main() {
     enable[1] = PEN; // power enable
 
     // now the getValues can start bcuz the reading is powered on
-    // in main, check the enable write
-    int erc = i2c.write(addr8_write, enable, 2);
-    serial.printf("enable rc=%d\r\n", erc);
-
+    i2c.write(addr8_write, enable, 2);
 
     sensor_average_mode.set(MEASURING);
 
